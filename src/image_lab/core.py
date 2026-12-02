@@ -128,4 +128,4 @@ def environment(root):
     init(root)
     return dict(python=sys.version, platform=platform.platform(), pillow=pillow_version,
                 cpu_count=os.cpu_count(), gpu_required=False,
-                stage1_implemented=False)
+                stage1_implemented=True)

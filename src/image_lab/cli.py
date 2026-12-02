@@ -4,7 +4,7 @@ from pathlib import Path
 from .core import init, ingest, audit, environment, atomic_write, canonical
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Image Lab Milestone 0")
+    parser = argparse.ArgumentParser(description="Image Lab")
     parser.add_argument("--root", type=Path, default=Path("."))
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init")
@@ -18,6 +18,14 @@ def main(argv=None):
     register.add_argument("--source-url", required=True)
     register.add_argument("--license-note", required=True)
     register.add_argument("--seed", type=int, default=42)
+    experiment = commands.add_parser("run", help="run a paired CPU experiment")
+    experiment.add_argument("--config", type=Path, default=Path("configs/experiment.json"))
+    experiment.add_argument("--case", required=True)
+    experiment.add_argument("--manifest", required=True, help="source manifest SHA-256")
+    experiment.add_argument("--skip-lpips", action="store_true", help="skip LPIPS for diagnostic runs")
+    experiment.add_argument("--div2k-subset", choices=("validation", "internal-test"))
+    experiment.add_argument("--official-lr-archive", type=Path,
+                            help="path to the verified official DIV2K validation x4 LR zip")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -28,6 +36,10 @@ def main(argv=None):
             atomic_write(args.root / "reports/environment.json", canonical(result) + b"\n")
         elif args.command == "audit":
             result = audit(args.root, args.require_ready)
+        elif args.command == "run":
+            from .experiment import run
+            result = run(args.root, args.config, args.case, args.manifest, skip_lpips=args.skip_lpips,
+                         div2k_subset=args.div2k_subset, official_lr_archive=args.official_lr_archive)
         else:
             result = {"manifest": str(ingest(args.root, args.source, args.dataset,
                       args.split, args.source_url, args.license_note, args.seed))}

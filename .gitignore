@@ -7,3 +7,4 @@ models/
 reports/
 build/
 dist/
+.codex

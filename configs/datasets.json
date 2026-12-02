@@ -6,11 +6,18 @@
       "homepage": "https://data.vision.ee.ethz.ch/cvl/DIV2K/",
       "train_hr_url": "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_train_HR.zip",
       "validation_hr_url": "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_valid_HR.zip",
+      "validation_lr_bicubic_x4_url": "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_valid_LR_bicubic_X4.zip",
       "expected_train_images": 800,
       "expected_validation_images": 100,
       "license_note": "Academic research only; original owners retain image copyrights.",
       "acquisition": "manual download and extraction; ingest directories separately",
-      "archive_checksums": null,
+      "archive_checksums": {
+        "algorithm": "sha256",
+        "source": "https://raw.githubusercontent.com/tensorflow/datasets/master/tensorflow_datasets/datasets/div2k/checksums.tsv",
+        "DIV2K_train_HR.zip": "9d0b9c463f6e35b6c62cc6a930ee2224f670b34c1df841a57670f9acf0f6c335",
+        "DIV2K_valid_HR.zip": "20dd31fd84d777bc1cf5d6b7654a3f569c0aec74458ae094122ad1d0489900fc",
+        "DIV2K_valid_LR_bicubic_X4.zip": "a50a5d1c4b88de4e8d300d8fb2b904c52fe93b2b298a4899697760d7cbb6d553"
+      },
       "role": "clean HR source for controlled restoration and SR experiments"
     },
     {

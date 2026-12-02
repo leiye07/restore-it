@@ -1,2 +1,3 @@
-"""Milestone 0: experiment foundations only."""
-__version__ = "0.1.0"
+"""Image Lab CPU baselines and experiment foundations."""
+
+__version__ = "0.2.0"
