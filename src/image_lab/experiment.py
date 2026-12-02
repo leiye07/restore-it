@@ -156,6 +156,9 @@ def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
                 "lpips": perceptual(reference, output, case["border"]) if perceptual else None,
                 "upscale_seconds": seconds,
             }
+            if "realesrgan" in models and min(degraded.size) >= 7:
+                _, reprojected, _ = make_pair(output, {"track": "controlled", "scale": 4, "border": 0}, 0)
+                scores[method]["lr_reprojection"] = score(degraded, reprojected, 0)
         rows.append({
             "sample_id": sample, "source_sha256": source_hash, "source_path": record["original_path"],
             "split": record["split"], "seed": seed, "crop_xyxy": crop,
@@ -250,7 +253,8 @@ def _evaluation_records(manifest, subset):
 
 
 def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_subset=None,
-        official_lr_archive=None, edsr=None, device="auto", paired_lr_manifest=None):
+        official_lr_archive=None, edsr=None, device="auto", paired_lr_manifest=None,
+        realesrgan=None, samples=None):
     started = time.perf_counter()
     if not SHA256.fullmatch(manifest_id):
         raise ValueError("manifest must be a 64-character lowercase SHA-256 identity")
@@ -271,6 +275,12 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
         raise ValueError("manifest has no source records")
 
     records, evaluation_subset = _evaluation_records(manifest, div2k_subset)
+    if samples is not None:
+        requested = set(samples)
+        records = [row for row in records if row["original_path"] in requested]
+        if not records or len(requested) != len(samples) or len(records) != len(samples):
+            raise ValueError("sample paths must be unique members of the selected subset")
+        case["samples"] = [row["original_path"] for row in records]
     case["div2k_subset"] = evaluation_subset
     lr_context = nullcontext()
     if case["track"] == "official":
@@ -298,10 +308,17 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
         case["device"] = model_info["device"]
         case["edsr"] = model_info
         case["methods"] = ["bicubic", "edsr"]
+    if realesrgan:
+        from .realesrgan import load_realesrgan
+        models["realesrgan"], case["realesrgan"] = load_realesrgan(Path(realesrgan), device)
+        case["device"] = case["realesrgan"]["device"]
+        if not edsr:
+            case["methods"] = ["bicubic"]
+        case["methods"].append("realesrgan")
     perceptual = None
     if not skip_lpips:
         from .perceptual import LPIPS
-        perceptual = LPIPS(case["device"]) if edsr else LPIPS()
+        perceptual = LPIPS(case["device"]) if (edsr or realesrgan) else LPIPS()
     case["metrics"]["lpips"] = (
         {"network": "squeeze", "version": "0.1", "range": [-1, 1], "border_pixels_per_side": 4}
         if perceptual else {"status": "skipped"}
@@ -354,6 +371,7 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
             "platform": platform.platform(), "cpu_count": os.cpu_count(),
             "lpips": perceptual.provenance if perceptual else None,
             **({"edsr": case["edsr"]} if edsr else {}),
+            **({"realesrgan": case["realesrgan"]} if realesrgan else {}),
             "wall_seconds": time.perf_counter() - started,
             "files": {path.name: digest(path.read_bytes()) for path in directory.iterdir() if path.is_file()},
         })

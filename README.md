@@ -6,6 +6,8 @@ Preserve identity, geometry and readable text.
 
 [Milestone 2 adds EDSR training and evaluation](docs/milestone-2.md), including
 checkpoint resume, three loss variants, and comparisons with bicubic.
+[Milestone 3 evaluates Real-ESRGAN](docs/milestone-3.md) with official pretrained
+weights, aligned comparisons and source consistency checks.
 
 ## Scope
 
