@@ -1,8 +1,11 @@
-# Restore It · Image Lab Milestone 1
+# Restore It · Image Lab
 
 CPU-first foundations for image restoration and single-image super-resolution.
 Super-resolution enlarges the existing frame for display/print. It does not expand the scene.
-Preserve identity, geometry and readable text; improved texture must not become invented content.
+Preserve identity, geometry and readable text.
+
+[Milestone 2 adds EDSR training and evaluation](docs/milestone-2.md), including
+checkpoint resume, three loss variants, and comparisons with bicubic.
 
 ## Scope
 
@@ -125,7 +128,7 @@ for image-level measurements, `aggregate.json` for method means, and
 | `data/manifests/` | Immutable manifests named by canonical SHA-256 |
 | `runs/` | Derived PNGs, metrics, comparisons and run provenance |
 | `reports/` | Environment snapshot from `image-lab doctor` |
-| `data/features/`, `models/` | Reserved for later milestones |
+| `data/features/`, `models/` | Rebuildable training pairs and local EDSR checkpoints |
 
 Pillow identifies stored images by their headers. Ingestion preserves original
 bytes and checks leakage using exact EXIF-oriented RGB pixel hashes. Near-duplicates,

@@ -45,6 +45,8 @@ def resolve_config(config, name):
     recipe = "Antialiased Keys bicubic x4, symmetric boundaries, local RGB8"
     if track == "controlled" and case.keys() == common:
         pass
+    elif track == "paired" and case.keys() == common:
+        recipe = "External paired LR with aligned HR and exact ×4 dimensions"
     elif track == "official" and case.keys() == common:
         recipe = "Published DIV2K validation LR bicubic x4; unchanged decoded RGB pixels"
     elif track == "realistic" and case.keys() == common | {"blur_radius", "noise_sigma", "jpeg_quality"}:
@@ -58,7 +60,7 @@ def resolve_config(config, name):
         recipe = ("Pillow GaussianBlur, antialiased Keys bicubic x4 with symmetric boundaries, "
                   "PCG64 Gaussian noise, round and clip to RGB8, then JPEG 4:2:0")
     else:
-        raise ValueError("expected a controlled, official, or realistic x4 case with the associated parameters")
+        raise ValueError("expected a controlled, official, paired, or realistic x4 case with the associated parameters")
     methods = case["methods"]
     if (not isinstance(methods, list) or not methods
             or any(not isinstance(method, str) or method not in MODELS for method in methods)
@@ -96,7 +98,7 @@ def _write_png(directory, name, image):
     return {"path": name, "sha256": digest(data), "size": list(image.size)}
 
 
-def _evaluate(root, directory, manifest, case, perceptual, official_lr):
+def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
     rows, seen = [], set()
     for record in manifest["records"]:
         sample, source_hash = record["sample_id"], record["sha256"]
@@ -119,11 +121,11 @@ def _evaluate(root, directory, manifest, case, perceptual, official_lr):
                 raise ValueError("oriented dimensions disagree with source manifest")
             seed = int(digest(canonical([case["seed"], sample]))[:16], 16)
             lr_source = None
-            if official_lr is None:
+            if paired_lr is None:
                 reference, degraded, crop = make_pair(source, case, seed)
             else:
                 reference, crop = aligned_reference(source, case["scale"], case["border"])
-                degraded, lr_source = official_lr.load(record["original_path"], reference.size, case["scale"])
+                degraded, lr_source = paired_lr.load(record["original_path"], reference.size, case["scale"])
         except ValueError as error:
             raise ValueError(f"{record['original_path']}: {error}") from error
 
@@ -143,7 +145,7 @@ def _evaluate(root, directory, manifest, case, perceptual, official_lr):
         scores = {}
         for method in case["methods"]:
             start = time.perf_counter()
-            output = MODELS[method].upscale(degraded, case["scale"])
+            output = models[method].upscale(degraded, case["scale"])
             seconds = time.perf_counter() - start
             if output.size != reference.size:
                 raise ValueError(f"{method} output dimensions do not align with the reference")
@@ -159,7 +161,8 @@ def _evaluate(root, directory, manifest, case, perceptual, official_lr):
             "split": record["split"], "seed": seed, "crop_xyxy": crop,
             "preprocessing": color, "assets": assets, "metrics": scores,
             "comparison_crop_xyxy": box, "comparison_crops": crops,
-            "official_lr_source": lr_source,
+            "official_lr_source": lr_source if case["track"] == "official" else None,
+            "external_lr_source": lr_source if case["track"] == "paired" else None,
         })
     return rows
 
@@ -247,7 +250,7 @@ def _evaluation_records(manifest, subset):
 
 
 def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_subset=None,
-        official_lr_archive=None):
+        official_lr_archive=None, edsr=None, device="auto", paired_lr_manifest=None):
     started = time.perf_counter()
     if not SHA256.fullmatch(manifest_id):
         raise ValueError("manifest must be a 64-character lowercase SHA-256 identity")
@@ -258,7 +261,11 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
     manifest = json.loads(manifest_path.read_bytes())
     if digest(canonical(manifest)) != manifest_id or manifest.get("schema_version") != 1:
         raise ValueError("source manifest identity or schema mismatch")
-    if manifest.get("split") not in {"train", "validation"} or manifest.get("dataset") == "user_holdout":
+    if case["track"] == "paired":
+        if (manifest.get("split") != "test" or manifest.get("dataset") not in {"realsr", "illustration_holdout"}
+                or not paired_lr_manifest or not edsr):
+            raise ValueError("external evaluation requires EDSR and paired RealSR or illustration test manifests")
+    elif manifest.get("split") not in {"train", "validation"} or manifest.get("dataset") == "user_holdout":
         raise ValueError("paired runs require clean train or validation HR references")
     if not manifest.get("records"):
         raise ValueError("manifest has no source records")
@@ -274,10 +281,27 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
         case["official_lr"] = {"archive_sha256": OFFICIAL_LR_SHA, "source_url": OFFICIAL_LR_URL}
     elif official_lr_archive is not None:
         raise ValueError("--official-lr-archive requires the official track")
+    if case["track"] == "paired":
+        from .external import ExternalPairs
+        source = ExternalPairs(root, manifest, paired_lr_manifest)
+        lr_context = nullcontext(source)
+        case["external_lr_manifest"] = paired_lr_manifest
+    elif paired_lr_manifest is not None:
+        raise ValueError("--paired-lr-manifest requires the external paired case")
+    models = dict(MODELS)
+    if edsr:
+        from .edsr import load_adapter
+        models["edsr"], model_info = load_adapter(Path(edsr), device)
+        training_pixels = model_info.pop("training_pixels")
+        if any(row["pixel_sha256"] in training_pixels for row in records):
+            raise ValueError("EDSR evaluation overlaps its training pixels")
+        case["device"] = model_info["device"]
+        case["edsr"] = model_info
+        case["methods"] = ["bicubic", "edsr"]
     perceptual = None
     if not skip_lpips:
         from .perceptual import LPIPS
-        perceptual = LPIPS()
+        perceptual = LPIPS(case["device"]) if edsr else LPIPS()
     case["metrics"]["lpips"] = (
         {"network": "squeeze", "version": "0.1", "range": [-1, 1], "border_pixels_per_side": 4}
         if perceptual else {"status": "skipped"}
@@ -288,14 +312,29 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
     destination = runs / uuid4().hex
     with lr_context as official_lr, tempfile.TemporaryDirectory(prefix=".staging-", dir=runs) as temporary:
         directory = Path(temporary)
-        rows = _evaluate(root, directory, {**manifest, "records": records}, case, perceptual, official_lr)
+        rows = _evaluate(root, directory, {**manifest, "records": records}, case, perceptual, official_lr, models)
         aggregates = _aggregate(rows, case["methods"])
+        deltas = {}
+        if edsr:
+            for metric in ("psnr_db", "ssim", "lpips"):
+                pairs = [(row["metrics"]["edsr"][metric], row["metrics"]["bicubic"][metric]) for row in rows]
+                numeric = [(left, right) for left, right in pairs
+                           if isinstance(left, (int, float)) and isinstance(right, (int, float))]
+                direction = -1 if metric == "lpips" else 1
+                if numeric:
+                    deltas[metric] = {
+                        "mean_edsr_minus_bicubic": math.fsum(left - right for left, right in numeric) / len(numeric),
+                        "edsr_better": sum(direction * (left - right) > 0 for left, right in numeric),
+                        "edsr_worse": sum(direction * (left - right) < 0 for left, right in numeric),
+                        "scored_pairs": len(numeric),
+                    }
         _write_json(directory, "resolved-config.json", case)
         _write_json(directory, "per-image.json", rows)
         _write_json(directory, "aggregate.json", {
             "case": case_name, "task": case["task"], "track": case["track"], "scale": case["scale"],
             "dataset": manifest["dataset"], "split": manifest["split"],
             "div2k_subset": evaluation_subset, "methods": aggregates,
+            **({"edsr_comparison": deltas} if edsr else {}),
         })
         report = _report(rows, case, manifest["dataset"], evaluation_subset or manifest["split"])
         atomic_write(directory / "comparisons.html", report)
@@ -314,6 +353,7 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
                          "libtiff": features.version("libtiff"), "webp": features.version("webp")},
             "platform": platform.platform(), "cpu_count": os.cpu_count(),
             "lpips": perceptual.provenance if perceptual else None,
+            **({"edsr": case["edsr"]} if edsr else {}),
             "wall_seconds": time.perf_counter() - started,
             "files": {path.name: digest(path.read_bytes()) for path in directory.iterdir() if path.is_file()},
         })

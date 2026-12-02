@@ -9,7 +9,7 @@ import numpy as np
 
 
 class LPIPS:
-    def __init__(self):
+    def __init__(self, device="cpu"):
         try:
             import lpips
             import torch
@@ -29,19 +29,20 @@ class LPIPS:
         if calibration_sha != "4a5350f23600cb79923ce65bb07cbf57dca461329894153e05a1346bd531cf76":
             raise ValueError("LPIPS calibration weights fail the SHA-256 check")
         self.torch = torch
+        self.device = torch.device(device)
         self.model = lpips.LPIPS(net="squeeze", version="0.1", model_path=str(calibration), verbose=False)
-        self.model.eval()
+        self.model.to(self.device).eval()
         self.provenance = {
             "network": "squeeze", "protocol": "0.1", "lpips": version("lpips"),
             "torch": torch.__version__, "torchvision": version("torchvision"),
-            "threads": torch.get_num_threads(),
+            "threads": torch.get_num_threads(), "device": str(self.device),
             "backbone_url": weights.url, "backbone_sha256": trunk_sha,
             "calibration_sha256": calibration_sha,
         }
 
     def _tensor(self, image, box):
         pixels = np.asarray(image.crop(box), dtype=np.float32)
-        return self.torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0) / 127.5 - 1
+        return self.torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0).to(self.device) / 127.5 - 1
 
     def __call__(self, reference, output, border):
         width, height = reference.size

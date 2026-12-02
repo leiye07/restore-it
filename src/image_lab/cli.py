@@ -26,6 +26,16 @@ def main(argv=None):
     experiment.add_argument("--div2k-subset", choices=("validation", "internal-test"))
     experiment.add_argument("--official-lr-archive", type=Path,
                             help="path to the verified official DIV2K validation x4 LR zip")
+    experiment.add_argument("--edsr", type=Path, help="EDSR checkpoint for comparison with bicubic")
+    experiment.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    experiment.add_argument("--paired-lr-manifest", help="frozen LR manifest for an external test set")
+    training = commands.add_parser("train", help="train or resume EDSR ×4")
+    training.add_argument("--config", type=Path, default=Path("configs/edsr.json"))
+    training.add_argument("--train-manifest", required=True)
+    training.add_argument("--validation-manifest", required=True)
+    training.add_argument("--output", type=Path, required=True)
+    training.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    training.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -39,11 +49,16 @@ def main(argv=None):
         elif args.command == "run":
             from .experiment import run
             result = run(args.root, args.config, args.case, args.manifest, skip_lpips=args.skip_lpips,
-                         div2k_subset=args.div2k_subset, official_lr_archive=args.official_lr_archive)
+                         div2k_subset=args.div2k_subset, official_lr_archive=args.official_lr_archive,
+                         edsr=args.edsr, device=args.device, paired_lr_manifest=args.paired_lr_manifest)
+        elif args.command == "train":
+            from .training import train
+            result = train(args.root, args.config, args.train_manifest, args.validation_manifest,
+                           args.output, device=args.device, resume=args.resume)
         else:
             result = {"manifest": str(ingest(args.root, args.source, args.dataset,
                       args.split, args.source_url, args.license_note, args.seed))}
-    except (ValueError, OSError, KeyError) as error:
+    except (ValueError, OSError, KeyError, ImportError, RuntimeError) as error:
         parser.exit(2, f"error: {error}\n")
     print(json.dumps(result, indent=2))
     return 1 if result.get("ok") is False else 0

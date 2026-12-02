@@ -11,6 +11,10 @@
       "track": "official",
       "methods": ["bilinear", "bicubic", "lanczos"]
     },
+    "external-x4": {
+      "track": "paired",
+      "methods": ["bicubic"]
+    },
     "realistic-x4": {
       "track": "realistic",
       "blur_radius": 1.2,
