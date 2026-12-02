@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "datasets": [
+    {
+      "id": "div2k",
+      "homepage": "https://data.vision.ee.ethz.ch/cvl/DIV2K/",
+      "train_hr_url": "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_train_HR.zip",
+      "validation_hr_url": "https://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_valid_HR.zip",
+      "expected_train_images": 800,
+      "expected_validation_images": 100,
+      "license_note": "Academic research only; original owners retain image copyrights.",
+      "acquisition": "manual download and extraction; ingest directories separately",
+      "archive_checksums": null,
+      "role": "clean HR source for controlled restoration and SR experiments"
+    },
+    {
+      "id": "user_holdout",
+      "homepage": null,
+      "role": "independent real-world visual review; no paired ground truth assumed",
+      "acquisition": "local images with documented permission; test split only"
+    }
+  ]
+}

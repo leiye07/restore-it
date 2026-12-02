@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "milestone": 0,
+  "seed": 42,
+  "tasks": ["restoration", "super_resolution"],
+  "scales": [2, 4],
+  "outpainting": false,
+  "preserve_source_identity": true,
+  "evaluation_contract": {
+    "reference_metrics": ["PSNR", "SSIM"],
+    "rgb_range": [0, 1],
+    "border_crop": "scale pixels for SR; zero for restoration",
+    "human_review": ["identity", "text fidelity", "geometry", "invented detail"],
+    "status": "specification_only_not_implemented"
+  }
+}
