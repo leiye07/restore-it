@@ -28,6 +28,13 @@ def main(argv=None):
                             help="path to the verified official DIV2K validation x4 LR zip")
     experiment.add_argument("--edsr", type=Path, help="EDSR checkpoint for comparison with bicubic")
     experiment.add_argument("--realesrgan", type=Path, help="official RealESRGAN_x4plus checkpoint")
+    experiment.add_argument("--diffusion", type=Path, help="local pinned Stability AI ×4 checkpoint directory")
+    experiment.add_argument("--diffusion-seed", type=int, action="append")
+    experiment.add_argument("--diffusion-steps", type=int)
+    experiment.add_argument("--diffusion-noise", type=int)
+    experiment.add_argument("--diffusion-guidance", type=float)
+    experiment.add_argument("--diffusion-source-blend", type=float)
+    experiment.add_argument("--lr-crop", type=int, help="aligned center crop, measured in LR pixels")
     experiment.add_argument("--sample", action="append", help="select an exact source relative path; repeatable")
     experiment.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     experiment.add_argument("--paired-lr-manifest", help="frozen LR manifest for an external test set")
@@ -50,10 +57,16 @@ def main(argv=None):
             result = audit(args.root, args.require_ready)
         elif args.command == "run":
             from .experiment import run
+            diffusion_options = {key: value for key, value in {
+                "steps": args.diffusion_steps, "noise": args.diffusion_noise,
+                "guidance": args.diffusion_guidance, "source_blend": args.diffusion_source_blend,
+            }.items() if value is not None}
             result = run(args.root, args.config, args.case, args.manifest, skip_lpips=args.skip_lpips,
                          div2k_subset=args.div2k_subset, official_lr_archive=args.official_lr_archive,
                          edsr=args.edsr, device=args.device, paired_lr_manifest=args.paired_lr_manifest,
-                         realesrgan=args.realesrgan, samples=args.sample)
+                         realesrgan=args.realesrgan, samples=args.sample, lr_crop=args.lr_crop,
+                         diffusion=args.diffusion, diffusion_seeds=args.diffusion_seed,
+                         diffusion_options=diffusion_options)
         elif args.command == "train":
             from .training import train
             result = train(args.root, args.config, args.train_manifest, args.validation_manifest,

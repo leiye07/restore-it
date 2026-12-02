@@ -8,6 +8,8 @@ Preserve identity, geometry and readable text.
 checkpoint resume, three loss variants, and comparisons with bicubic.
 [Milestone 3 evaluates Real-ESRGAN](docs/milestone-3.md) with official pretrained
 weights, aligned comparisons and source consistency checks.
+[Milestone 4 evaluates seeded diffusion](docs/milestone-4.md) against all three
+earlier layers on the same image crops.
 
 ## Scope
 

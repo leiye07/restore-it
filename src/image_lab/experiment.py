@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from html import escape
+from itertools import combinations
 from io import BytesIO
 import json
 import math
@@ -98,6 +99,31 @@ def _write_png(directory, name, image):
     return {"path": name, "sha256": digest(data), "size": list(image.size)}
 
 
+def _crop_pair(reference, degraded, source_box, side, scale):
+    if side is None:
+        return reference, degraded, source_box
+    width, height = degraded.size
+    size = min(width, height, side)
+    x, y = (width - size) // 2, (height - size) // 2
+    box = (x, y, x + size, y + size)
+    hr_box = tuple(point * scale for point in box)
+    source_box = tuple(point + source_box[axis % 2] for axis, point in enumerate(hr_box))
+    return reference.crop(hr_box), degraded.crop(box), source_box
+
+
+def _seed_stability(outputs, perceptual, border):
+    stability = []
+    for (name_a, a), (name_b, b) in combinations(outputs.items(), 2):
+        distance = np.abs(np.asarray(a, dtype=np.int16) - np.asarray(b, dtype=np.int16))
+        stability.append({
+            "methods": [name_a, name_b],
+            **score(a, b, border),
+            "lpips": perceptual(a, b, border) if perceptual else None,
+            "fraction_pixels_changed_at_least_16": float((distance.max(axis=2) >= 16).mean()),
+        })
+    return stability
+
+
 def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
     rows, seen = [], set()
     for record in manifest["records"]:
@@ -129,6 +155,7 @@ def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
         except ValueError as error:
             raise ValueError(f"{record['original_path']}: {error}") from error
 
+        reference, degraded, crop = _crop_pair(reference, degraded, crop, case.get("lr_crop"), case["scale"])
         prefix = f"images/{sample}"
         assets = {
             "reference": _write_png(directory, f"{prefix}/reference.png", reference),
@@ -142,7 +169,7 @@ def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
         crops = {}
         for key, image in (("reference", reference), ("input_preview", display)):
             crops[key] = _write_png(directory, f"{prefix}/{key}-crop.png", image.crop(box))
-        scores = {}
+        scores, diffusion_outputs = {}, {}
         for method in case["methods"]:
             start = time.perf_counter()
             output = models[method].upscale(degraded, case["scale"])
@@ -156,7 +183,10 @@ def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
                 "lpips": perceptual(reference, output, case["border"]) if perceptual else None,
                 "upscale_seconds": seconds,
             }
-            if "realesrgan" in models and min(degraded.size) >= 7:
+            if method.startswith("diffusion-s"):
+                diffusion_outputs[method] = output
+                scores[method].update(models[method].last_stats)
+            if ("realesrgan" in models or "diffusion" in case) and min(degraded.size) >= 7:
                 _, reprojected, _ = make_pair(output, {"track": "controlled", "scale": 4, "border": 0}, 0)
                 scores[method]["lr_reprojection"] = score(degraded, reprojected, 0)
         rows.append({
@@ -166,6 +196,8 @@ def _evaluate(root, directory, manifest, case, perceptual, paired_lr, models):
             "comparison_crop_xyxy": box, "comparison_crops": crops,
             "official_lr_source": lr_source if case["track"] == "official" else None,
             "external_lr_source": lr_source if case["track"] == "paired" else None,
+            **({"seed_stability": _seed_stability(diffusion_outputs, perceptual, case["border"])}
+               if diffusion_outputs else {}),
         })
     return rows
 
@@ -218,7 +250,15 @@ def _report(rows, case, dataset, split):
                 f'src="{crops[display]["path"]}" alt="{escape(label)}"></a>'
                 f"<figcaption>{escape(label)}</figcaption></figure>"
             )
-        parts.append("</div></section>")
+        parts.append("</div>")
+        if row.get("seed_stability"):
+            for pair in row["seed_stability"]:
+                methods = escape(" and ".join(pair["methods"]))
+                lpips = pair["lpips"]
+                perceptual = "unmeasured" if lpips is None else f"{lpips:.4f}"
+                parts.append(f"<p>{methods} · SSIM {pair['ssim']:.4f} · LPIPS {perceptual} · "
+                             f"{pair['fraction_pixels_changed_at_least_16']:.1%} changed RGB pixels</p>")
+        parts.append("</section>")
     return ("\n".join(parts) + "\n</html>\n").encode()
 
 
@@ -254,7 +294,8 @@ def _evaluation_records(manifest, subset):
 
 def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_subset=None,
         official_lr_archive=None, edsr=None, device="auto", paired_lr_manifest=None,
-        realesrgan=None, samples=None):
+        realesrgan=None, samples=None, lr_crop=None, diffusion=None,
+        diffusion_seeds=None, diffusion_options=None):
     started = time.perf_counter()
     if not SHA256.fullmatch(manifest_id):
         raise ValueError("manifest must be a 64-character lowercase SHA-256 identity")
@@ -281,6 +322,14 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
         if not records or len(requested) != len(samples) or len(records) != len(samples):
             raise ValueError("sample paths must be unique members of the selected subset")
         case["samples"] = [row["original_path"] for row in records]
+    if lr_crop is not None:
+        if type(lr_crop) is not int or not 16 <= lr_crop <= 128:
+            raise ValueError("LR crop must be an integer from 16 to 128")
+        case["lr_crop"] = lr_crop
+    if diffusion and lr_crop is None and any(max(row["width"], row["height"]) // 4 > 128 for row in records):
+        raise ValueError("select --lr-crop for diffusion inputs larger than 128 LR pixels")
+    if not diffusion and (diffusion_seeds is not None or diffusion_options):
+        raise ValueError("diffusion settings require --diffusion")
     case["div2k_subset"] = evaluation_subset
     lr_context = nullcontext()
     if case["track"] == "official":
@@ -315,10 +364,21 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
         if not edsr:
             case["methods"] = ["bicubic"]
         case["methods"].append("realesrgan")
+    if diffusion:
+        from .diffusion import DiffusionSettings, load_diffusion
+        seeds = [case["seed"]] if diffusion_seeds is None else diffusion_seeds
+        adapters, case["diffusion"] = load_diffusion(
+            Path(diffusion), seeds, DiffusionSettings(**(diffusion_options or {})), device,
+        )
+        models.update(adapters)
+        case["device"] = case["diffusion"]["device"]
+        if not edsr and not realesrgan:
+            case["methods"] = ["bicubic"]
+        case["methods"].extend(adapters)
     perceptual = None
     if not skip_lpips:
         from .perceptual import LPIPS
-        perceptual = LPIPS(case["device"]) if (edsr or realesrgan) else LPIPS()
+        perceptual = LPIPS(case["device"]) if (edsr or realesrgan or diffusion) else LPIPS()
     case["metrics"]["lpips"] = (
         {"network": "squeeze", "version": "0.1", "range": [-1, 1], "border_pixels_per_side": 4}
         if perceptual else {"status": "skipped"}
@@ -372,6 +432,7 @@ def run(root, config_path, case_name, manifest_id, *, skip_lpips=False, div2k_su
             "lpips": perceptual.provenance if perceptual else None,
             **({"edsr": case["edsr"]} if edsr else {}),
             **({"realesrgan": case["realesrgan"]} if realesrgan else {}),
+            **({"diffusion": case["diffusion"]} if diffusion else {}),
             "wall_seconds": time.perf_counter() - started,
             "files": {path.name: digest(path.read_bytes()) for path in directory.iterdir() if path.is_file()},
         })
